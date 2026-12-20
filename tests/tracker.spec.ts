@@ -1,0 +1,140 @@
+import { test, expect } from '@playwright/test';
+
+test('split a single expense among five of ten members, then edit the split', async ({ page }) => {
+  await page.goto('/');
+  const dialog = page.getByRole('dialog');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const picker = dialog.getByRole('button', { name: /Split with/ });
+  const participants = ['Amy', 'Bea', 'Cam', 'Dev', 'Eli'];
+  await button('New group').click();
+  await page.getByLabel('Group name').fill('Ten friends');
+  await page
+    .getByLabel('Members', { exact: true })
+    .fill('Amy, Bea, Cam, Dev, Eli, Fay, Gio, Hal, Ivy');
+  await button('Create group').click();
+  await button('Add expense').click();
+  await expect(dialog.getByText('Category')).toHaveCount(0);
+  await page.getByLabel('Description').fill('Dinner');
+  await page.getByLabel('Amount (INR)').fill('1000');
+  await page.getByLabel('Paid by').selectOption({ label: 'Ivy' });
+  await expect(picker).toContainText('Everyone (10)');
+  await expect(picker).toContainText('₹100 each');
+  await picker.click();
+  await button('Clear all').click();
+  const save = dialog.getByRole('button', { name: 'Add expense' });
+  await expect(save).toBeDisabled();
+  for (const name of participants)
+    await dialog.getByRole('checkbox', { name, exact: true }).check();
+  await expect(picker).toContainText('5 of 10 members');
+  await expect(picker).toContainText('₹200 each');
+  await button('Done').click();
+  await save.click();
+  await expect(page.locator('.expense')).toContainText('Paid by Ivy · Split by 5 of 10');
+  await expect(page.locator('.stats')).toContainText('Your share₹0');
+  await button('Simplify').click();
+  await expect(dialog.locator('.transfer')).toHaveCount(5);
+  for (const name of participants) {
+    const row = dialog.locator('.transfer').filter({ hasText: name });
+    await expect(row).toContainText('Ivy');
+    await expect(row).toContainText('₹200');
+  }
+  await button('Close').click();
+  await button('Group settings').click();
+  await expect(button('Remove Ivy')).toHaveCount(0);
+  await button('Close').click();
+  await page.locator('.expense').click();
+  await picker.click();
+  await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(5);
+  await expect(dialog.getByRole('checkbox', { name: 'Ivy' })).not.toBeChecked();
+  await button('Select all').click();
+  await button('Save changes').click();
+  await expect(page.locator('.stats')).toContainText('You owe₹100');
+  await button('Simplify').click();
+  await expect(dialog.locator('.transfer')).toHaveCount(9);
+});
+
+test('create, split, settle and retain everything on refresh', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const dialog = page.getByRole('dialog');
+  const click = (name: string) => button(name).click();
+  const add = async (description: string, amount: string, payer: string) => {
+    await click('Add expense');
+    await page.getByLabel('Description').fill(description);
+    await page.getByLabel('Amount (INR)').fill(amount);
+    await page.getByLabel('Paid by').selectOption({ label: payer });
+    await dialog.getByRole('button', { name: 'Add expense' }).click();
+    await expect(dialog).not.toBeVisible();
+  };
+  const switchTo = async (name: string) => {
+    if (info.project.name === 'phone') await click('My groups');
+    await page.getByRole('button', { name: new RegExp(name) }).click();
+  };
+  await expect(page.locator('h1')).toHaveText('Goa Trip');
+  await click('New group');
+  await page.getByLabel('Group name').fill('Test trip');
+  await page.getByLabel('Members', { exact: true }).fill('Bea, Cam');
+  await click('Create group');
+  await add('Stay', '900', 'You');
+  await expect(page.locator('.stats')).toContainText('You get back₹600');
+  await click('Simplify');
+  await expect(button('Mark as done')).toHaveCount(2);
+  await button('Mark as done').first().click();
+  await expect(button('Mark as done')).toHaveCount(1);
+  await click('Undo');
+  await expect(button('Mark as done')).toHaveCount(2);
+  await dialog.locator('.transfer').filter({ hasText: 'Bea' }).getByRole('button').click();
+  await click('Close');
+  await add('Meals', '600', 'Cam');
+  await expect(page.locator('.stats')).toContainText('You get back₹100');
+  await click('Simplify');
+  await expect(button('Mark as done')).toHaveCount(2);
+  await button('Mark as done').first().click();
+  await click('Mark as done');
+  await expect(dialog).toContainText('All settled!');
+  await click('Close');
+  await switchTo('Flatmates');
+  await expect(page.getByText('No expenses yet')).toBeVisible();
+  await switchTo('Test trip');
+  await expect(page.locator('.expense')).toHaveCount(2);
+  await click('Balances');
+  await expect(page.locator('.balance strong')).toHaveText(['Settled', 'Settled', 'Settled']);
+  await page.reload();
+  await expect(page.locator('h1')).toHaveText('Test trip');
+  await expect(page.locator('.members')).toContainText('3 members');
+  await expect(page.locator('.expense')).toHaveCount(2);
+  await click('Simplify');
+  await expect(dialog).toContainText('All settled!');
+  await expect(button('Undo')).toHaveCount(3);
+  await click('Close');
+  await switchTo('Goa Trip');
+  await expect(page.locator('.expense')).toHaveCount(5);
+  expect(errors).toEqual([]);
+});
+
+test('edit members and transactions and delete groups', async ({ page }) => {
+  await page.goto('/');
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await click('Group settings');
+  await page.getByLabel('Members', { exact: true }).fill('Alex');
+  await click('Save changes');
+  await expect(page.locator('.members')).toContainText('5 members');
+  await click('Balances');
+  await expect(page.locator('.balance').last()).toContainText('Share ₹0');
+  await page.locator('nav button').first().click();
+  await page.locator('.expense').first().click();
+  await page.getByLabel('Description').fill('Brunch');
+  await click('Save changes');
+  await page.getByText('Brunch').click();
+  await click('Delete expense');
+  await click('Delete');
+  await expect(page.locator('.expense')).toHaveCount(4);
+  await click('Group settings');
+  await click('Delete group');
+  await dialog.getByRole('button', { name: 'Delete group' }).click();
+  await page.reload();
+  await expect(page.locator('h1')).toHaveText('Flatmates');
+});
